@@ -1,71 +1,91 @@
 <?php
-   
 
-    session_cache_limiter( 'nocache' );
-    header( 'Expires: ' . gmdate( 'r', 0 ) );
-    header( 'Content-type: application/json' );
+session_cache_limiter('nocache');
+header('Expires: ' . gmdate('r', 0));
+header('Content-Type: application/json; charset=UTF-8');
 
+$respond = static function ($response, $message, $empty = null, $status = 200) {
+    http_response_code($status);
+    $payload = array(
+        'response' => $response,
+        'message' => $message,
+    );
 
-    $to         = 'trendytheme.net@gmail.com';  // put your email here
-
-    $email_template = 'simple.html';
-
-    $subject    = strip_tags($_POST['subject']);
-    $email       = strip_tags($_POST['email']);
-    $phone      = strip_tags($_POST['phone']);
-    $name       = strip_tags($_POST['name']);
-    $message    = nl2br( htmlspecialchars($_POST['message'], ENT_QUOTES) );
-    $result     = array();
-
-
-    if(empty($name)){
-
-        $result = array( 'response' => 'error', 'empty'=>'name', 'message'=>'<strong>Error!</strong>&nbsp; Name is empty.' );
-        echo json_encode($result );
-        die;
-    } 
-
-    if(empty($email)){
-
-        $result = array( 'response' => 'error', 'empty'=>'email', 'message'=>'<strong>Error!</strong>&nbsp; Email is empty.' );
-        echo json_encode($result );
-        die;
-    } 
-
-    if(empty($message)){
-
-         $result = array( 'response' => 'error', 'empty'=>'message', 'message'=>'<strong>Error!</strong>&nbsp; Message body is empty.' );
-         echo json_encode($result );
-         die;
-    }
-    
-
-
-    $headers  = "From: " . $name . ' <' . $email . '>' . "\r\n";
-    $headers .= "Reply-To: ". $email . "\r\n";
-    $headers .= "MIME-Version: 1.0\r\n";
-    $headers .= "Content-Type: text/html; charset=UTF-8\r\n";
-
-
-    $templateTags =  array(
-        '{{subject}}' => $subject,
-        '{{email}}'=>$email,
-        '{{message}}'=>$message,
-        '{{name}}'=>$name,
-        '{{phone}}'=>$phone
-        );
-
-
-    $templateContents = file_get_contents( dirname(__FILE__) . '/email-templates/'.$email_template);
-
-    $contents =  strtr($templateContents, $templateTags);
-
-    if ( mail( $to, $subject, $contents, $headers ) ) {
-        $result = array( 'response' => 'success', 'message'=>'<strong>Thank You!</strong>&nbsp; Your email has been delivered.' );
-    } else {
-        $result = array( 'response' => 'error', 'message'=>'<strong>Error!</strong>&nbsp; Cann\'t Send Mail.'  );
+    if ($empty !== null) {
+        $payload['empty'] = $empty;
     }
 
-    echo json_encode( $result );
+    echo json_encode($payload, JSON_INVALID_UTF8_SUBSTITUTE);
+    exit;
+};
 
-    die;
+if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+    header('Allow: POST');
+    $respond('error', 'Only POST requests are accepted.', null, 405);
+}
+
+$to = 'trendytheme.net@gmail.com';
+$emailTemplate = 'simple.html';
+
+$nameInput = trim((string) ($_POST['name'] ?? ''));
+$emailInput = trim((string) ($_POST['email'] ?? ''));
+$subjectInput = trim((string) ($_POST['subject'] ?? ''));
+$phoneInput = trim((string) ($_POST['phone'] ?? ''));
+$messageInput = trim((string) ($_POST['message'] ?? ''));
+
+if ($nameInput === '') {
+    $respond('error', '<strong>Error!</strong>&nbsp; Name is empty.', 'name', 422);
+}
+
+if ($emailInput === '') {
+    $respond('error', '<strong>Error!</strong>&nbsp; Email is empty.', 'email', 422);
+}
+
+$email = filter_var($emailInput, FILTER_VALIDATE_EMAIL);
+if ($email === false) {
+    $respond('error', '<strong>Error!</strong>&nbsp; Enter a valid email address.', 'email', 422);
+}
+
+if ($messageInput === '') {
+    $respond('error', '<strong>Error!</strong>&nbsp; Message body is empty.', 'message', 422);
+}
+
+// Keep untrusted form values out of mail headers and escape template HTML.
+$subjectHeader = preg_replace('/[\\r\\n]+/', ' ', strip_tags($subjectInput));
+$subjectHeader = trim($subjectHeader);
+if ($subjectHeader === '') {
+    $subjectHeader = 'Website contact form';
+}
+
+$escapeHtml = static function ($value) {
+    return htmlspecialchars(strip_tags($value), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+};
+
+$templateTags = array(
+    '{{subject}}' => $escapeHtml($subjectHeader),
+    '{{email}}' => $escapeHtml($email),
+    '{{message}}' => nl2br($escapeHtml($messageInput)),
+    '{{name}}' => $escapeHtml($nameInput),
+    '{{phone}}' => $escapeHtml($phoneInput),
+);
+
+$templatePath = __DIR__ . '/email-templates/' . $emailTemplate;
+if (!is_readable($templatePath)) {
+    $respond('error', '<strong>Error!</strong>&nbsp; The email template is unavailable.', null, 500);
+}
+
+$templateContents = file_get_contents($templatePath);
+if ($templateContents === false) {
+    $respond('error', '<strong>Error!</strong>&nbsp; The email template could not be loaded.', null, 500);
+}
+
+$contents = strtr($templateContents, $templateTags);
+$headers = "Reply-To: {$email}\\r\\n";
+$headers .= "MIME-Version: 1.0\\r\\n";
+$headers .= "Content-Type: text/html; charset=UTF-8\\r\\n";
+
+if (mail($to, $subjectHeader, $contents, $headers)) {
+    $respond('success', '<strong>Thank You!</strong>&nbsp; Your email has been delivered.');
+}
+
+$respond('error', '<strong>Error!</strong>&nbsp; Cannot send mail.', null, 500);
